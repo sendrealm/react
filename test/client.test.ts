@@ -124,6 +124,26 @@ describe('@sendrealm/react client', () => {
     });
   });
 
+  it('accepts queued tracking responses and preserves an idempotency key across retries', async () => {
+    const client = new SendrealmWebClient();
+    await client.initialize({ appId: 'app_123' });
+    const bodies: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/v1/track')) {
+        bodies.push(String(init?.body));
+        return new Response(JSON.stringify({ data: { queued: true, event_id: 'event-123' } }), {
+          status: bodies.length === 1 ? 503 : 202,
+          headers: { 'content-type': 'application/json', 'Retry-After': '0' }
+        });
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 });
+    });
+    expect(await client.trackEvent('custom_event')).toBe(true);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toBe(bodies[1]);
+    expect(JSON.parse(bodies[0]).idempotency_key).toBeTruthy();
+  });
+
   it('is safe to import without starting browser work', () => {
     expect(Sendrealm).toBeDefined();
     expect(fetch).not.toHaveBeenCalled();

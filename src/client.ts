@@ -682,6 +682,7 @@ export class SendrealmWebClient {
       device_id: this.state.deviceId,
       platform: 'web',
       event_type: eventType,
+      idempotency_key: generateDeviceId(),
       notification_id:
         typeof properties?.notification_id === 'string'
           ? properties.notification_id
@@ -1412,17 +1413,35 @@ export class SendrealmWebClient {
     };
   }
 
-  private requestApi<T = unknown>(path: string, body: Record<string, unknown>) {
+  private async requestApi<T = unknown>(path: string, body: Record<string, unknown>) {
     this.requireInitializedForRequest(path);
-
-    return fetch(`${this.options?.baseUrl}${path}`, {
+    const serialized = JSON.stringify(body);
+    const attempts = path === '/v1/track' ? 3 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const abort = new AbortController();
+      const timeout = path === '/v1/track' ? setTimeout(() => abort.abort(), 5000) : undefined;
+      let response: Response;
+      try { response = await fetch(`${this.options?.baseUrl}${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-sendrealm-sdk': `sendrealm-react/${VERSION}`
       },
-      body: JSON.stringify(body)
-    }).then(async response => {
+      body: serialized,
+      ...(path === '/v1/track' ? { signal: abort.signal } : {})
+      }); } catch (error) {
+        if (attempt + 1 === attempts) throw error;
+        await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
+        continue;
+      } finally { if (timeout !== undefined) clearTimeout(timeout); }
+      if ((response.status === 408 || response.status === 429 || response.status >= 500) && attempt + 1 < attempts) {
+        const retryAfter = response.headers.get('Retry-After');
+        const seconds = retryAfter ? Number(retryAfter) : 0;
+        const dateDelay = retryAfter && !Number.isFinite(seconds) ? Date.parse(retryAfter) - Date.now() : 0;
+        await response.text();
+        await new Promise(resolve => setTimeout(resolve, Math.min(10000, Math.max(250 * 2 ** attempt, Number.isFinite(seconds) ? seconds * 1000 : dateDelay || 0)) + Math.random() * 100));
+        continue;
+      }
       const text = await response.text();
       const parsed = text ? JSON.parse(text) : {};
 
@@ -1433,7 +1452,8 @@ export class SendrealmWebClient {
       }
 
       return (parsed.data ?? parsed) as T;
-    });
+    }
+    throw new Error('Sendrealm API request failed');
   }
 
   private addListener<K extends keyof ListenerMap>(
