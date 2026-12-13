@@ -151,7 +151,7 @@ describe('Sendrealm service worker', () => {
       deviceId: 'device_123',
       baseUrl: 'https://push-api.example.test',
       environment: 'production',
-      sdkVersion: '0.1.3'
+      sdkVersion: '0.2.0'
     });
   }
 
@@ -291,7 +291,7 @@ describe('Sendrealm service worker', () => {
 
     expect(port.postMessage).toHaveBeenCalledWith({
       type: 'SENDREALM_WORKER_VERSION',
-      version: '0.1.3'
+      version: '0.2.0'
     });
   });
 
@@ -571,6 +571,19 @@ describe('Sendrealm service worker', () => {
         properties: undefined
       }
     ]);
+  });
+
+  it('never displays or tracks data-only frames misrouted to Web Push', async () => {
+    const harness = createWorkerHarness();
+    await configureTracking(harness);
+    await harness.dispatchPush({
+      sendrealm_v1: {
+        metadata: { data_only: true, notification_id: 'notif_123' },
+        data: { sync: true }
+      }
+    });
+    expect(harness.showNotification).not.toHaveBeenCalled();
+    expect(harness.fetchMock).not.toHaveBeenCalled();
   });
 
   it('tracks silent/background payloads and notifies silent listeners', async () => {

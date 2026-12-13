@@ -22,6 +22,8 @@ export interface SendrealmInitializeOptions {
   userEmail?: string;
   environment?: SendrealmEnvironment;
   autoRequestPermission?: boolean;
+  /** Receive data while the page is connected, without a browser permission prompt. */
+  registerForDataOnlyPush?: boolean;
   serviceWorkerPath?: string;
   serviceWorkerScope?: string;
   allowServiceWorkerReplacement?: boolean;
@@ -138,6 +140,7 @@ export interface SendrealmNotificationPayload {
   } | null;
   metadata?: {
     notification_id?: string | null;
+    data_only?: boolean;
     launch_url?: string | null;
     web_launch_url?: string | null;
     image_url?: string | null;
@@ -192,6 +195,7 @@ export interface SendrealmNotificationActionEvent {
 
 export interface SendrealmSilentNotificationEvent {
   notificationId: string | null;
+  dataOnly?: boolean;
   rawPayload: string;
   payload: SendrealmNotificationPayload;
   isForeground: boolean;

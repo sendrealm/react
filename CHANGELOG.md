@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 - 2026-12-13
+
+- Receive direct data-only sends on connected pages with `registerForDataOnlyPush`
+  and `addSilentNotificationListener`, without a notification prompt or a service worker.
+- Persist data-only opt-out across reloads and reconnect when identity changes.
+
 ## 0.1.3 - 2026-07-28
 
 - Preserve a device's linked user identity when an existing browser

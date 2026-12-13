@@ -11,6 +11,7 @@ class MockNotification {
 
 Object.defineProperty(window, 'Notification', {
   value: MockNotification,
+  configurable: true,
   writable: true
 });
 
@@ -21,6 +22,7 @@ Object.defineProperty(window, 'PushManager', {
 
 Object.defineProperty(globalThis, 'Notification', {
   value: MockNotification,
+  configurable: true,
   writable: true
 });
 

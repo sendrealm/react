@@ -10,7 +10,9 @@ Install the package:
 npm install @sendrealm/react
 ```
 
-Install the same-origin service worker file:
+For data-only delivery, skip service worker setup and follow [Data-only delivery](#data-only-delivery).
+
+For visible push notifications, install the same-origin service worker file.
 
 ```bash
 npx @sendrealm/react setup
@@ -23,7 +25,52 @@ worker.
 Browsers require service workers to be served from your app origin. Do not
 register a GitHub or CDN URL directly as the service worker script.
 
-## Browser support
+## Data-only delivery
+
+Use `registerForDataOnlyPush: true` to receive direct sends on a connected
+page. The SDK opens an HTTPS stream and emits silent events. It skips the
+service worker, browser push subscription, and alert permission prompt, even
+when `autoRequestPermission` is enabled.
+
+```ts
+import Sendrealm, { init } from '@sendrealm/react';
+
+const listener = Sendrealm.addSilentNotificationListener(event => {
+  if (event.dataOnly && event.payload.data?.type === 'refresh') {
+    void refreshInbox();
+  }
+});
+
+const { deviceId } = await init({
+  appId: 'YOUR_SENDREALM_PUSH_APP_ID',
+  registerForDataOnlyPush: true
+});
+
+// Remove the listener when the component unmounts.
+// listener.remove();
+```
+
+On your server, target the returned `deviceId` or a user linked with
+`login()`. Send `data_only: true` with a `data` object and omit
+`notification`. The SDK records a delivery receipt without displaying a
+notification or tracking a display, click, or open.
+
+- Use HTTPS or localhost, Web Crypto, streaming fetch, and local storage.
+  The SDK creates a separate browser ID for each app, API URL, and environment.
+  Omit `deviceId` during initialization. Clearing site data creates a new ID.
+- Delivery is best effort while the page is running. Closed, suspended, and
+  disconnected pages can miss messages. Several connected tabs can receive
+  the same event. Refresh application state after reconnecting.
+- Provide the current user identity at initialization or call `login()`.
+  Call `logout()` before switching accounts. Identity changes reconnect the
+  stream and close stale connections in other tabs.
+- `optOut()` stops delivery and persists across reloads. `optIn()` resumes
+  data delivery without a prompt. A data-only subscription can have
+  `subscribed: true` and `token: null`.
+- To add visible notifications later, complete the service worker setup and
+  call `requestPermission()` from a user action.
+
+## Browser support for visible Web Push
 
 The SDK uses the standard Notifications, Push, and Service Worker APIs and is
 designed for current Chrome, Edge, Brave, Firefox, and Safari releases.

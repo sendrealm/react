@@ -1,3 +1,4 @@
+import { dataStreamCredentials, WebDataStream } from './data-stream';
 import type {
   SendrealmDiagnostics,
   SendrealmEnvironment,
@@ -20,7 +21,7 @@ import type {
   SendrealmWebPushConfig
 } from './types';
 
-export const VERSION = '0.1.3';
+export const VERSION = '0.2.0';
 
 const DEFAULT_BASE_URL = 'https://sdk-api.sendrealm.com';
 const DEFAULT_SERVICE_WORKER_PATH = '/sendrealm-service-worker.js';
@@ -70,9 +71,9 @@ function hasBrowserApis() {
 function browserSupported() {
   return (
     hasBrowserApis() &&
-    'Notification' in window &&
+    typeof Notification !== 'undefined' &&
     'serviceWorker' in navigator &&
-    'PushManager' in window
+    typeof PushManager !== 'undefined'
   );
 }
 
@@ -141,7 +142,7 @@ function looksLikeHtml(response: Response, source: string) {
 }
 
 function getPermissionStatus(): SendrealmPermissionStatus {
-  if (!hasBrowserApis() || !('Notification' in window)) {
+  if (!hasBrowserApis() || typeof Notification === 'undefined') {
     return 'unsupported';
   }
 
@@ -158,6 +159,11 @@ function getPermissionStatus(): SendrealmPermissionStatus {
 
 function permissionGranted() {
   return getPermissionStatus() === 'authorized';
+}
+
+function apiPermissionStatus() {
+  const status = getPermissionStatus();
+  return status === 'unsupported' ? 'unknown' : status;
 }
 
 function generateDeviceId() {
@@ -360,6 +366,7 @@ export class SendrealmWebClient {
     sdkVersion: VERSION
   };
   private webPush: SendrealmWebPushConfig | null = null;
+  private dataStream: WebDataStream | null = null;
   private initializePromise: Promise<SendrealmInitializeResult> | null = null;
   private listeners = new Map<string, Set<Listener<unknown>>>();
   private lastInitResult: SendrealmDiagnostics['lastInitResult'] = null;
@@ -378,6 +385,9 @@ export class SendrealmWebClient {
     }
 
     this.initializePromise = this.performInitialize(options).catch(error => {
+      this.dataStream?.stop();
+      this.dataStream = null;
+      this.state.initialized = false;
       this.initializePromise = null;
       this.recordError('InitializeFailed', error);
       throw error;
@@ -395,11 +405,7 @@ export class SendrealmWebClient {
     this.state.externalUserId = userId;
     this.state.userEmail = email || null;
 
-    const subscription = await this.getExistingSubscription();
-
-    if (subscription) {
-      await this.registerSubscription(subscription);
-    }
+    await this.updateIdentity(false);
   }
 
   async logout() {
@@ -407,10 +413,18 @@ export class SendrealmWebClient {
     this.state.externalUserId = null;
     this.state.userEmail = null;
 
-    const subscription = await this.getExistingSubscription();
+    await this.updateIdentity(true);
+  }
 
+  private async updateIdentity(clearIdentity: boolean) {
+    if (this.dataStream) {
+      await this.dataStream.updateIdentity();
+      if (!this.state.registrationToken) return;
+    }
+
+    const subscription = await this.getExistingSubscription();
     if (subscription) {
-      await this.registerSubscription(subscription, { clearIdentity: true });
+      await this.registerSubscription(subscription, { clearIdentity });
     }
   }
 
@@ -428,7 +442,7 @@ export class SendrealmWebClient {
 
     if (granted) {
       try {
-        await this.optIn();
+        await this.enableVisiblePush();
       } catch (error) {
         subscriptionError = error;
       }
@@ -484,11 +498,12 @@ export class SendrealmWebClient {
   }
 
   async getDiagnostics(): Promise<SendrealmDiagnostics> {
-    const serviceWorkerRegistration = await this.getServiceWorkerRegistration(
-      false
-    ).catch(() => null);
+    const inspectWorker = browserSupported() && (!this.dataStream || this.serviceWorkerMessageBound);
+    const serviceWorkerRegistration = inspectWorker
+      ? await this.getServiceWorkerRegistration(false).catch(() => null)
+      : null;
     const serviceWorkerRegistrations =
-      browserSupported() &&
+      inspectWorker &&
       typeof navigator.serviceWorker.getRegistrations === 'function'
       ? await navigator.serviceWorker
           .getRegistrations()
@@ -537,6 +552,9 @@ export class SendrealmWebClient {
   async refreshRegistrationToken(forceRefresh = false) {
     try {
       this.requireInitialized();
+      if (this.dataStream && !this.state.registrationToken) {
+        throw new Error('Call requestPermission() before refreshing a Web Push token.');
+      }
 
       if (forceRefresh) {
         const existing = await this.getExistingSubscription();
@@ -603,6 +621,10 @@ export class SendrealmWebClient {
   async optIn() {
     try {
       this.requireInitialized();
+      if (this.dataStream) {
+        await this.dataStream.optIn();
+        return this.state.subscribed;
+      }
       this.requireBrowserSupport();
 
       if (!permissionGranted()) {
@@ -611,30 +633,49 @@ export class SendrealmWebClient {
         return granted && this.state.subscribed;
       }
 
-      const wasSubscribed = this.state.subscribed;
-      const subscription = await this.subscribeBrowser();
-      await this.registerSubscription(subscription);
-
-      if (!wasSubscribed) {
-        await this.updateSubscriptionState(true, subscription);
-      }
-
-      return true;
+      return await this.enableVisiblePush();
     } catch (error) {
       this.recordError('OptInFailed', error);
       throw error;
     }
   }
 
+  private async enableVisiblePush() {
+    this.requireInitialized();
+    if (this.dataStream && !this.serviceWorkerMessageBound) {
+      await this.ensureServiceWorkerFile();
+      await this.configureServiceWorker();
+      this.bindServiceWorkerMessages();
+      this.bindPageLifecycleObservers();
+    }
+    const wasRegistered = !!this.state.registrationToken;
+    const subscription = await this.subscribeBrowser();
+    await this.registerSubscription(subscription);
+    if (!wasRegistered) {
+      await this.updateSubscriptionState(true, subscription);
+    }
+    return true;
+  }
+
   async optOut() {
     this.requireInitialized();
 
+    this.dataStream?.optOut();
+    if (this.dataStream && !this.state.registrationToken) {
+      // Closing the page stream takes effect even when the network is down.
+      this.markUnsubscribed();
+      await this.updateSubscriptionState(false);
+    } else {
+      const subscription = await this.getExistingSubscription();
+      await subscription?.unsubscribe();
+      await this.updateSubscriptionState(false);
+      this.markUnsubscribed();
+    }
+    return true;
+  }
+
+  private markUnsubscribed() {
     const wasSubscribed = this.state.subscribed;
-    const subscription = await this.getExistingSubscription();
-    await subscription?.unsubscribe();
-
-    await this.updateSubscriptionState(false);
-
     this.state.subscribed = false;
     this.state.registered = false;
     this.state.registrationToken = null;
@@ -646,8 +687,6 @@ export class SendrealmWebClient {
         token: null
       });
     }
-
-    return true;
   }
 
   async addTag(key: string, value: SendrealmTagValue) {
@@ -690,7 +729,7 @@ export class SendrealmWebClient {
       properties: properties || undefined,
       environment: this.state.environment,
       sdk_version: VERSION,
-      permission_status: getPermissionStatus(),
+      permission_status: apiPermissionStatus(),
       subscribed: this.state.subscribed,
       device_locale: readLocale(),
       timezone: readTimezone()
@@ -766,7 +805,7 @@ export class SendrealmWebClient {
       throw new Error('Sendrealm appId is required.');
     }
 
-    this.requireBrowserSupport();
+    if (!input.registerForDataOnlyPush) this.requireBrowserSupport();
 
     const options = {
       ...input,
@@ -778,10 +817,13 @@ export class SendrealmWebClient {
       allowServiceWorkerReplacement:
         input.allowServiceWorkerReplacement ?? false
     };
-    const deviceId =
+    const credentials = input.registerForDataOnlyPush
+      ? await dataStreamCredentials(options.appId, options.baseUrl, options.environment, input.deviceId)
+      : null;
+    const deviceId = credentials?.deviceId ||
       input.deviceId || getStoredDeviceId(options.appId) || generateDeviceId();
 
-    storeDeviceId(options.appId, deviceId);
+    if (!credentials) storeDeviceId(options.appId, deviceId);
     this.options = options;
     this.state = {
       ...this.state,
@@ -793,10 +835,12 @@ export class SendrealmWebClient {
       permissionGranted: permissionGranted()
     };
     this.permissionStatus = getPermissionStatus();
-    this.bindServiceWorkerMessages();
-    this.bindPageLifecycleObservers();
+    if (!credentials) {
+      this.bindServiceWorkerMessages();
+      this.bindPageLifecycleObservers();
+    }
 
-    let existingSubscription = await this.getExistingSubscription();
+    let existingSubscription = credentials ? null : await this.getExistingSubscription();
     const init = await this.requestApi<InitResponse>('/v1/init', {
       app_id: options.appId,
       device_id: deviceId,
@@ -806,15 +850,45 @@ export class SendrealmWebClient {
       os_version: navigator.userAgent,
       device_model: 'browser',
       api_url_source: input.baseUrl ? 'option' : 'default',
-      permission_status: getPermissionStatus(),
-      subscribed: !!existingSubscription,
+      permission_status: apiPermissionStatus(),
+      subscribed: credentials ? undefined : !!existingSubscription,
       device_locale: readLocale(),
       timezone: readTimezone()
     });
 
     this.webPush = init.web_push || null;
 
-    if (this.webPush) {
+    if (credentials) {
+      this.dataStream = new WebDataStream(
+        credentials,
+        options.baseUrl + '/v1/web/data-stream',
+        () => ({
+          app_id: options.appId,
+          device_id: deviceId,
+          environment: options.environment,
+          user_external_id: this.state.externalUserId || undefined,
+          user_email: this.state.userEmail || undefined
+        }),
+        subscribed => {
+          if (this.state.registrationToken || this.state.subscribed === subscribed) return;
+          this.state.registered = subscribed;
+          this.state.subscribed = subscribed;
+          this.state.tokenStatus = subscribed ? 'missing' : 'unsubscribed';
+          this.emit(SendrealmEvents.subscriptionChanged, { subscribed, token: null });
+        },
+        (notificationId, payload) => {
+          void this.trackEventSafely('delivery', { notification_id: notificationId });
+          this.emit(SendrealmEvents.silentNotification, {
+            notificationId,
+            dataOnly: true,
+            payload,
+            rawPayload: JSON.stringify(payload),
+            isForeground: document.visibilityState === 'visible'
+          });
+        }
+      );
+      await this.dataStream.start();
+    } else if (this.webPush) {
       await this.ensureServiceWorkerFile();
       await this.configureServiceWorker();
 
@@ -835,7 +909,7 @@ export class SendrealmWebClient {
       await this.registerSubscription(existingSubscription);
     }
 
-    if (options.autoRequestPermission && !permissionGranted()) {
+    if (!credentials && options.autoRequestPermission && !permissionGranted()) {
       await this.requestPermission();
     }
 
@@ -999,7 +1073,7 @@ export class SendrealmWebClient {
         : {}),
       environment: this.state.environment,
       sdk_version: VERSION,
-      permission_status: getPermissionStatus(),
+      permission_status: apiPermissionStatus(),
       device_locale: readLocale(),
       timezone: readTimezone()
     });

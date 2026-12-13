@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore
 } from 'react';
-import SendrealmDefault, { SendrealmWebClient } from './client';
+import SendrealmDefault, { SendrealmWebClient, VERSION } from './client';
 import type {
   SendrealmInitializeResult,
   SendrealmInitializeOptions,
@@ -42,7 +42,7 @@ const initialState: SendrealmState = {
   userEmail: null,
   platform: 'web',
   environment: 'production',
-  sdkVersion: '0.1.3'
+  sdkVersion: VERSION
 };
 
 const SendrealmContext = createContext<SendrealmContextValue | null>(null);

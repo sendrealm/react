@@ -15,7 +15,7 @@ function jsonResponse(data: unknown) {
   );
 }
 
-function serviceWorkerResponse(source = "const SENDREALM_WORKER_VERSION = '0.1.3';") {
+function serviceWorkerResponse(source = "const SENDREALM_WORKER_VERSION = '0.2.0';") {
   return Promise.resolve(
     new Response(source, {
       status: 200,
@@ -199,7 +199,7 @@ describe('@sendrealm/react client', () => {
       serviceWorkerCheck: {
         ok: true,
         status: 'ok',
-        detectedVersion: '0.1.3'
+        detectedVersion: '0.2.0'
       }
     });
   });
